@@ -4,7 +4,6 @@ import {
   Building2,
   Calendar,
   Clock,
-  Database,
   Info,
   LayoutGrid,
   LogIn,
@@ -233,10 +232,9 @@ export default function App() {
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [liffInfo, setLiffInfo] = useState<{
-    isInClient: boolean;
     lineUserId?: string;
     displayName?: string;
-  }>({ isInClient: false });
+  }>({});
 
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -303,7 +301,6 @@ export default function App() {
   useEffect(() => {
     void initLiffSafe().then((state) => {
       setLiffInfo({
-        isInClient: state.isInClient,
         lineUserId: state.lineUserId,
         displayName: state.displayName,
       });
@@ -866,19 +863,15 @@ export default function App() {
                 สำนักหอสมุด มหาวิทยาลัยเชียงใหม่
               </div>
               <div className="text-[11px] text-slate-500">
-                CMU Library • Room Reservation {liffInfo.isInClient ? '(LINE LIFF)' : '(Web)'}
+                CMU Library • Room Reservation
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {isSupabaseConfigured ? (
-              <span className="hidden items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 md:inline-flex">
-                <Database className="h-3 w-3" /> เชื่อมฐานข้อมูลจริง (Supabase)
-              </span>
-            ) : (
+            {!isSupabaseConfigured && (
               <span className="hidden rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800 md:inline-block">
-                โหมด Mock Demo (ใส่ .env เพื่อต่อฐานข้อมูลจริง)
+                โหมด Mock Demo
               </span>
             )}
             {currentUser?.role === 'admin' && (
@@ -931,7 +924,7 @@ export default function App() {
             จองห้องอ่านเดี่ยวและห้องศึกษาค้นคว้ากลุ่ม
           </h1>
           <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-purple-100/90 sm:text-sm">
-            ระบบจองห้องค้นคว้ากลุ่ม (True Lab ชั้น 1, Group Study ชั้น 2) และห้องค้นคว้าส่วนบุคคล 20 ห้อง (โซน 15) อิงแผนผังจริง พร้อมตรวจสอบสถานะว่างแบบเรียลไทม์ผ่านแผนผังและ LINE
+            ระบบจองห้องค้นคว้ากลุ่ม (True Lab ชั้น 1, Group Study ชั้น 2) และห้องค้นคว้าส่วนบุคคล 20 ห้อง
           </p>
 
           {currentUser && isUserSuspended(currentUser) && (
@@ -1325,7 +1318,7 @@ export default function App() {
       {/* Footer */}
       <footer className="mx-auto mt-12 max-w-6xl border-t border-slate-200 px-4 pt-6 text-center text-xs text-slate-500">
         <p>
-          ระบบจองห้องค้นคว้า สำนักหอสมุด มหาวิทยาลัยเชียงใหม่ (Zero-Budget Stack: React + Supabase + LINE LIFF + Vercel)
+          ระบบจองห้องค้นคว้า สำนักหอสมุด มหาวิทยาลัยเชียงใหม่
         </p>
         {(!isSupabaseConfigured || currentUser?.role === 'admin') && (
           <div className="mt-2">
