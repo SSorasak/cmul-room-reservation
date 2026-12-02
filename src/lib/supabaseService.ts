@@ -388,6 +388,15 @@ export async function updateUserProfileAdminDb(
   if (error) throw new Error(error.message);
 }
 
+export async function updateOwnFullNameDb(userId: string, fullName: string) {
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('profiles')
+    .update({ full_name: fullName, updated_at: new Date().toISOString() })
+    .eq('id', userId);
+  if (error) throw new Error(error.message);
+}
+
 export async function adminCreateUserRpc(params: {
   email: string;
   password: string;

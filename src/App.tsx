@@ -50,6 +50,7 @@ import {
   signOutUser,
   signUpWithEmail,
   subscribeRealtimeUpdates,
+  updateOwnFullNameDb,
   updateRoomActiveDb,
   updateRoomsActiveBulkDb,
   updateScheduleConfigDb,
@@ -73,6 +74,7 @@ import { MyBookingsTab } from './components/MyBookingsTab';
 import { RulesTab } from './components/RulesTab';
 import { AdminPanelModal } from './components/AdminPanelModal';
 import { LoginModal } from './components/LoginModal';
+import { AccountModal } from './components/AccountModal';
 
 type ActiveTab = 'rooms' | 'schedule' | 'my_bookings' | 'rules';
 type ViewMode = 'floorplan' | 'cards';
@@ -205,7 +207,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('rooms');
   const [viewMode, setViewMode] = useState<ViewMode>('floorplan');
-  const [activeMap, setActiveMap] = useState<'floor1' | 'floor2_overview' | 'floor2_zone15'>('floor2_overview');
+  const [activeMap, setActiveMap] = useState<'floor1' | 'floor2_overview' | 'floor2_zone15'>('floor1');
   const [zoneFilter, setZoneFilter] = useState<'ALL' | ZoneCode>('ALL');
 
   const [schedule, setSchedule] = useState<LibraryScheduleConfig>(() =>
@@ -235,6 +237,7 @@ export default function App() {
   const [modalRoom, setModalRoom] = useState<{ room: Room; slot: TimeSlot | null } | null>(null);
   const [successBooking, setSuccessBooking] = useState<{ reservation: Reservation; room: Room } | null>(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showAccountModal, setShowAccountModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [liffInfo, setLiffInfo] = useState<{
@@ -861,6 +864,23 @@ export default function App() {
     showToast('success', t('ออกจากระบบเรียบร้อยแล้ว', 'Signed out successfully.'));
   };
 
+  const handleUpdateOwnName = async (fullName: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false };
+    if (isSupabaseConfigured) {
+      try {
+        await updateOwnFullNameDb(currentUser.id, fullName);
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
+    }
+    const updated = { ...currentUser, fullName };
+    setCurrentUser(updated);
+    setUsers((prev) => prev.map((u) => (u.id === updated.id ? { ...u, fullName } : u)));
+    if (isSupabaseConfigured) await refreshFromSupabase();
+    showToast('success', t('บันทึกชื่อใหม่เรียบร้อยแล้ว', 'Name updated successfully.'));
+    return { ok: true };
+  };
+
   const handleAdminCreateUser = async (params: {
     fullName: string;
     email: string;
@@ -990,7 +1010,9 @@ export default function App() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setShowLoginModal(true)}
+                  onClick={() => setShowAccountModal(true)}
+                  title={t('จัดการบัญชี', 'Account Settings')}
+                  data-testid="account-button"
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   {currentUser.fullName.split(' ')[0]}
@@ -1529,6 +1551,18 @@ export default function App() {
           onRegister={handleRegister}
           onGoogleLogin={handleGoogleLogin}
           onClose={() => setShowLoginModal(false)}
+        />
+      )}
+
+      {showAccountModal && currentUser && (
+        <AccountModal
+          user={currentUser}
+          onSaveName={handleUpdateOwnName}
+          onLogout={() => {
+            setShowAccountModal(false);
+            void handleLogout();
+          }}
+          onClose={() => setShowAccountModal(false)}
         />
       )}
 

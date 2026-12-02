@@ -161,7 +161,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
         <div className="relative mb-4 flex items-center justify-center">
           <div className="w-full border-t border-slate-200" />
-          <span className="bg-white px-3 text-[11px] font-medium text-slate-400">
+          <span className="shrink-0 bg-white px-3 text-[11px] font-medium whitespace-nowrap text-slate-400">
             {t('หรือใช้อีเมลและรหัสผ่าน', 'Or continue with email & password')}
           </span>
           <div className="w-full border-t border-slate-200" />
