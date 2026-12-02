@@ -74,6 +74,22 @@ git push -u origin main
 > **ข้อควรระวัง:** ไฟล์ `.env` ถูกใส่ไว้ใน `.gitignore` แล้ว จะไม่ถูกอัปโหลดขึ้น GitHub (เพื่อความปลอดภัย)
 
 ### ขั้นที่ 2: Deploy บน Vercel
+
+#### วิธีที่ 1: Deploy ผ่าน Vercel CLI (แนะนำ — รวดเร็ว ไม่ติดสิทธิ์ GitHub App)
+```powershell
+npm install -g vercel
+vercel login
+vercel link --yes --project cmul-room-reservation
+
+# ตั้งค่า Environment Variables (ใช้ Publishable Key เท่านั้น ห้ามใช้ sb_secret_...)
+"https://rrxwsjdglxdjrqoeznqn.supabase.co" | vercel env add VITE_SUPABASE_URL production --force
+"sb_publishable_..." | vercel env add VITE_SUPABASE_ANON_KEY production --force
+
+# Deploy ขึ้น Production จริง
+vercel --prod --yes
+```
+
+#### วิธีที่ 2: Deploy ผ่านหน้าเว็บ Vercel (เชื่อม GitHub Auto-Deploy)
 1. เข้าเว็บ https://vercel.com → ล็อกอินด้วยบัญชี GitHub
 2. กด **Add New... → Project** → เลือก Repository ที่เพิ่ง Push ขึ้นไป → กด **Import**
 3. ตรวจสอบค่า Build (Vercel จะตรวจจับให้อัตโนมัติ):
@@ -92,14 +108,32 @@ git push -u origin main
 
 ## 4. ตั้งค่าหลัง Deploy ขึ้น Vercel (Google Login + LINE LIFF + Keep-Alive)
 
-### 4.1 อัปเดต URL สำหรับ Google Login & Supabase Auth
-1. **ใน Supabase Dashboard** (`Authentication → URL Configuration`):
-   - **Site URL:** เปลี่ยนเป็น `https://<YOUR-APP>.vercel.app`
-   - **Redirect URLs:** เพิ่ม `https://<YOUR-APP>.vercel.app/**` และคง `http://localhost:5173/**` ไว้สำหรับพัฒนาในเครื่อง → กด **Save**
-2. **ใน Google Cloud Console** (`Google Auth Platform → Clients → OAuth Client เดิม`):
-   - **Authorized JavaScript origins:** เพิ่ม `https://<YOUR-APP>.vercel.app`
-   - **Authorized redirect URIs:** คงเดิมคือ `https://rrxwsjdglxdjrqoeznqn.supabase.co/auth/v1/callback`
-   - กด **Save** (และกด **Publish App** ในเมนู Audience เพื่อให้ทุกคนที่ใช้ Gmail ล็อกอินได้)
+### 4.1 อัปเดต URL สำหรับ Supabase Auth
+ไปที่ **Supabase Dashboard → Authentication → URL Configuration**:
+- **Site URL:** `https://cmul-room-reservation.vercel.app` *(เปลี่ยนเป็น URL Vercel ของคุณ)*
+- **Redirect URLs:** กด **Add URL** เพิ่มทั้ง 2 บรรทัด:
+  ```text
+  https://cmul-room-reservation.vercel.app/**
+  http://localhost:5173/**
+  ```
+- กด **Save**
+
+### 4.2 ตั้งค่า Google Cloud Console ให้ทุกคนที่ใช้ Gmail ล็อกอินได้ (`In production`)
+1. **หน้า Clients (`Google Auth Platform → Clients → OAuth 2.0 Client ID`):**
+   - **Authorized JavaScript origins:** เพิ่ม `https://cmul-room-reservation.vercel.app` (คง `http://localhost:5173` ไว้ด้วยได้)
+   - **Authorized redirect URIs:** ใส่ `https://<PROJECT_ID>.supabase.co/auth/v1/callback`
+   - กด **Save**
+2. **หน้า Branding (`Google Auth Platform → Branding`)** *(ต้องกรอกครบทุกช่องนี้ก่อนจึงจะ Publish เป็น Production ได้)*:
+   - **App name:** `CMUL Room Reservation`
+   - **User support email:** เลือกอีเมล Gmail ของคุณ
+   - **Application home page:** `https://cmul-room-reservation.vercel.app`
+   - **Application privacy policy link:** `https://cmul-room-reservation.vercel.app` *(บังคับต้องกรอก มิฉะนั้นปุ่ม In production จะกดไม่ได้)*
+   - **Authorized domains:** เพิ่ม `<PROJECT_ID>.supabase.co` และ `cmul-room-reservation.vercel.app` (หรือ `supabase.co`, `vercel.app`)
+   - **Developer contact information:** ใส่อีเมล Gmail ของคุณ
+   - กด **Save**
+3. **หน้า Audience (`Google Auth Platform → Audience`):**
+   - กด **Make external** (หรือ **Publish app**) → เลือก **`In production`** → กด **Confirm**
+   - *(หากยังไม่ต้องการ Publish สามารถเลือก `Testing` แล้วกด `+ Add users` เพิ่มอีเมลผู้ทดสอบได้สูงสุด 100 คน)*
 
 ### 4.2 เชื่อมต่อ LINE OA + LINE LIFF (ฟรีไม่จำกัดข้อความ)
 1. เข้า [LINE Developers Console](https://developers.line.biz/console/) → สร้าง **LINE Login Channel**
@@ -120,6 +154,14 @@ git push -u origin main
    - `VITE_SUPABASE_URL` = `https://rrxwsjdglxdjrqoeznqn.supabase.co`
    - `VITE_SUPABASE_ANON_KEY` = `sb_publishable_...`
 3. ไปที่แท็บ **Actions** → เลือก **`Supabase Keep-Alive Ping`** → กด **Run workflow** เพื่อทดสอบ 1 ครั้ง (หลังจากนั้นระบบจะยิง Ping อัตโนมัติทุกวันเวลา 03:00 น.)
+
+### บัญชีทดสอบเริ่มต้น (จาก `supabase/seed_demo_data.sql` — รหัสผ่านทุกคน: `123456`)
+| อีเมล | บทบาท / สิทธิ์ | ใช้ทดสอบฟีเจอร์ |
+| :--- | :--- | :--- |
+| `admin.test@gmail.com` | **Admin** + สิทธิ์ True-CMU | ประวัติการใช้งานห้องย้อนหลัง 3 เดือน, ส่งออก CSV, เพิ่ม/ลบ/แบนสมาชิก, เปลี่ยนโหมดเวลาทำการ |
+| `student1@gmail.com` – `student4@gmail.com` | ผู้ใช้ทั่วไป (4 บัญชี) | จองห้องเดี่ยว/ห้องกลุ่ม, ชวนเพื่อนยืนยันครบ 3–5 คน, Virtual Key, ยกเลิกก่อน 15 นาที |
+| `researcher.true@gmail.com` | โครงการ **True-CMU** | จองห้องพิเศษ `True Lab@CMU Group Study 4` (8 ที่นั่ง) |
+| `banned.user@gmail.com` | **ถูกแบน 30 วัน** | ทดสอบแบนเนอร์แจ้งเตือน, การบล็อกไม่ให้จอง และปุ่มปลดแบนในหน้า Admin |
 
 ---
 

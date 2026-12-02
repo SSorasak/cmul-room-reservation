@@ -2,8 +2,12 @@ node_modules
 dist
 .env
 .env.local
+.vercel
 .playwright-mcp
 *.log
 *.tsbuildinfo
 cmul-room-history-*.csv
 แปลนหอสมุดกลางมช/
+
+.vercel
+.env*
