@@ -225,7 +225,7 @@ BEGIN
 
       IF v_room_types[v_room_pick] = 'individual' THEN
         v_start := '08:00'::TIME;
-        v_end   := '20:45'::TIME;
+        v_end   := '21:00'::TIME;
       ELSE
         v_start := v_slots_start[((v_day + v_slot_idx) % 6) + 1];
         v_end   := v_slots_end[((v_day + v_slot_idx) % 6) + 1];

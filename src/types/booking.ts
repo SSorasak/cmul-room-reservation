@@ -75,7 +75,46 @@ export interface TimeSlot {
   isPast: boolean;
 }
 
+export type BuildingKey = 'building1' | 'building2';
+
+export interface ModeHoursSetting {
+  weekdayOpen: string;
+  weekdayClose: string;
+  weekendOpen: string | null;
+  weekendClose: string | null;
+}
+
+export interface BuildingScheduleSetting {
+  isOpen: boolean;
+  useCustomHours: boolean;
+  openTime: string;
+  closeTime: string;
+}
+
+export interface ModeDateRange {
+  startDate: string; // YYYY-MM-DD (เว้นว่าง = ไม่จำกัดช่วง)
+  endDate: string;   // YYYY-MM-DD
+}
+
+export interface HolidayEntry {
+  date: string; // YYYY-MM-DD
+  nameTh: string;
+  nameEn: string;
+}
+
 export interface LibraryScheduleConfig {
   mode: LibraryMode;
-  holidays: string[]; // รายการวันที่ YYYY-MM-DD ที่เป็นวันหยุดนักขัตฤกษ์
+  holidays: string[]; // รายการวันที่ YYYY-MM-DD ที่เป็นวันหยุดพิเศษเพิ่มเติม (legacy)
+  modeHours?: {
+    term_open: ModeHoursSetting;
+    term_break: ModeHoursSetting;
+  };
+  modeRanges?: {
+    term_open?: ModeDateRange;
+    term_break?: ModeDateRange;
+    exam_24h?: ModeDateRange;
+  };
+  customHolidays?: HolidayEntry[];
+  removedDefaultHolidays?: string[];
+  buildings?: Record<BuildingKey, BuildingScheduleSetting>;
 }

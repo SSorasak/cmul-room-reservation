@@ -1,4 +1,8 @@
 import { supabase } from './supabase';
+import {
+  DEFAULT_BUILDING_SETTINGS,
+  DEFAULT_MODE_HOURS,
+} from './rules';
 import type {
   LibraryMode,
   LibraryScheduleConfig,
@@ -166,9 +170,40 @@ export async function fetchScheduleFromDb(): Promise<LibraryScheduleConfig> {
     .filter((r) => r.special_date !== null && r.mode === 'holiday')
     .map((r) => String(r.special_date));
 
+  let parsedMeta: Partial<
+    Pick<
+      LibraryScheduleConfig,
+      'modeHours' | 'modeRanges' | 'buildings' | 'customHolidays' | 'removedDefaultHolidays'
+    >
+  > = {};
+  if (typeof defaultRow?.note === 'string' && defaultRow.note.trim().startsWith('{')) {
+    try {
+      parsedMeta = JSON.parse(defaultRow.note) as typeof parsedMeta;
+    } catch {
+      parsedMeta = {};
+    }
+  }
+
   return {
     mode: (defaultRow?.mode as LibraryMode) ?? 'term_open',
     holidays,
+    modeHours: {
+      term_open: { ...DEFAULT_MODE_HOURS.term_open, ...(parsedMeta.modeHours?.term_open ?? {}) },
+      term_break: { ...DEFAULT_MODE_HOURS.term_break, ...(parsedMeta.modeHours?.term_break ?? {}) },
+    },
+    modeRanges: {
+      term_open: { startDate: '', endDate: '', ...(parsedMeta.modeRanges?.term_open ?? {}) },
+      term_break: { startDate: '', endDate: '', ...(parsedMeta.modeRanges?.term_break ?? {}) },
+      exam_24h: { startDate: '', endDate: '', ...(parsedMeta.modeRanges?.exam_24h ?? {}) },
+    },
+    buildings: {
+      building1: { ...DEFAULT_BUILDING_SETTINGS.building1, ...(parsedMeta.buildings?.building1 ?? {}) },
+      building2: { ...DEFAULT_BUILDING_SETTINGS.building2, ...(parsedMeta.buildings?.building2 ?? {}) },
+    },
+    customHolidays: Array.isArray(parsedMeta.customHolidays) ? parsedMeta.customHolidays : [],
+    removedDefaultHolidays: Array.isArray(parsedMeta.removedDefaultHolidays)
+      ? parsedMeta.removedDefaultHolidays
+      : [],
   };
 }
 
@@ -288,7 +323,7 @@ export async function runNoShowCheckRpc(): Promise<number> {
 // Admin Mutations
 // ============================================================================
 
-export async function updateLibraryModeDb(mode: LibraryMode) {
+export async function updateScheduleConfigDb(schedule: LibraryScheduleConfig) {
   const sb = requireSupabase();
   const { data: existing } = await sb
     .from('library_schedules')
@@ -296,14 +331,34 @@ export async function updateLibraryModeDb(mode: LibraryMode) {
     .is('special_date', null)
     .maybeSingle();
 
+  const termOpen = schedule.modeHours?.term_open ?? DEFAULT_MODE_HOURS.term_open;
+  const serializedMeta = JSON.stringify({
+    modeHours: schedule.modeHours ?? DEFAULT_MODE_HOURS,
+    modeRanges: schedule.modeRanges ?? {
+      term_open: { startDate: '', endDate: '' },
+      term_break: { startDate: '', endDate: '' },
+      exam_24h: { startDate: '', endDate: '' },
+    },
+    buildings: schedule.buildings ?? DEFAULT_BUILDING_SETTINGS,
+    customHolidays: schedule.customHolidays ?? [],
+    removedDefaultHolidays: schedule.removedDefaultHolidays ?? [],
+  });
+
+  const payload = {
+    mode: schedule.mode,
+    weekday_open: termOpen.weekdayOpen,
+    weekday_close: termOpen.weekdayClose,
+    weekend_open: termOpen.weekendOpen ?? '10:00',
+    weekend_close: termOpen.weekendClose ?? '18:00',
+    note: serializedMeta,
+    updated_at: new Date().toISOString(),
+  };
+
   if (existing?.id) {
-    const { error } = await sb
-      .from('library_schedules')
-      .update({ mode, updated_at: new Date().toISOString() })
-      .eq('id', existing.id);
+    const { error } = await sb.from('library_schedules').update(payload).eq('id', existing.id);
     if (error) throw new Error(error.message);
   } else {
-    const { error } = await sb.from('library_schedules').insert({ special_date: null, mode });
+    const { error } = await sb.from('library_schedules').insert({ special_date: null, ...payload });
     if (error) throw new Error(error.message);
   }
 }
@@ -311,6 +366,13 @@ export async function updateLibraryModeDb(mode: LibraryMode) {
 export async function updateRoomActiveDb(roomId: string, isActive: boolean) {
   const sb = requireSupabase();
   const { error } = await sb.from('rooms').update({ is_active: isActive }).eq('id', roomId);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateRoomsActiveBulkDb(roomIds: string[], isActive: boolean) {
+  if (roomIds.length === 0) return;
+  const sb = requireSupabase();
+  const { error } = await sb.from('rooms').update({ is_active: isActive }).in('id', roomIds);
   if (error) throw new Error(error.message);
 }
 

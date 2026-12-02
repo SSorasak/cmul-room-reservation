@@ -4,6 +4,7 @@ import {
   Building2,
   Calendar,
   Clock,
+  Globe,
   Info,
   LayoutGrid,
   LogIn,
@@ -16,16 +17,20 @@ import {
 } from 'lucide-react';
 import { INITIAL_ROOMS } from './data/rooms';
 import {
-  MODE_LABELS,
   canCancelReservation,
+  createDefaultScheduleConfig,
   formatDateISO,
+  formatRoomCapacityText,
   generateTimeSlots,
   getBookableDates,
+  getEffectiveHoliday,
+  getEffectiveModeForDate,
   getOperatingHours,
-  isNoShowExpired,
+  getRoomBuildingKey,
   isUserSuspended,
   validateBookingEligibility,
 } from './lib/rules';
+import { formatDateFull, getModeLabel, useLanguage } from './lib/i18n';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   adminCreateUserRpc,
@@ -40,19 +45,18 @@ import {
   fetchScheduleFromDb,
   joinGroupReservationRpc,
   linkLineUserId,
-  runNoShowCheckRpc,
   signInWithEmail,
   signInWithGoogle,
   signOutUser,
   signUpWithEmail,
   subscribeRealtimeUpdates,
-  updateLibraryModeDb,
   updateRoomActiveDb,
+  updateRoomsActiveBulkDb,
+  updateScheduleConfigDb,
   updateUserProfileAdminDb,
 } from './lib/supabaseService';
 import { initLiffSafe, sendBookingReceiptToLineChat } from './lib/liff';
 import type {
-  LibraryMode,
   LibraryScheduleConfig,
   Reservation,
   Room,
@@ -63,6 +67,7 @@ import type {
 } from './types/booking';
 import { FloorPlanView, type RoomVisualStatus } from './components/FloorPlanView';
 import { BookingModal } from './components/BookingModal';
+import { BookingSuccessModal } from './components/BookingSuccessModal';
 import { ScheduleTab } from './components/ScheduleTab';
 import { MyBookingsTab } from './components/MyBookingsTab';
 import { RulesTab } from './components/RulesTab';
@@ -132,7 +137,7 @@ function createInitialMockReservations(today: string): Reservation[] {
       hostName: 'วิภา อ่านสอบ',
       reserveDate: today,
       startTime: '08:00',
-      endTime: '20:45',
+      endTime: '21:00',
       status: 'confirmed',
       virtualKeyToken: 'CMUL-SEED206',
       members: [
@@ -147,7 +152,7 @@ function createInitialMockReservations(today: string): Reservation[] {
       hostName: 'ธนา ค้นคว้า',
       reserveDate: today,
       startTime: '08:00',
-      endTime: '20:45',
+      endTime: '21:00',
       status: 'checked_in',
       checkedInAt: new Date().toISOString(),
       virtualKeyToken: 'CMUL-SEED215',
@@ -183,7 +188,7 @@ function createInitialMockReservations(today: string): Reservation[] {
       hostName: 'ปภาดา ใจเย็น',
       reserveDate: yesterdayStr,
       startTime: '08:00',
-      endTime: '20:45',
+      endTime: '21:00',
       status: 'no_show',
       members: [
         { userId: 'seed-other-11', fullName: 'ปภาดา ใจเย็น', email: 'papada@gmail.com', joinedAt: yesterday.toISOString() },
@@ -194,6 +199,7 @@ function createInitialMockReservations(today: string): Reservation[] {
 }
 
 export default function App() {
+  const { lang, toggleLang, t } = useLanguage();
   const bookableDates = useMemo(() => getBookableDates(), []);
   const todayStr = bookableDates[0] ?? formatDateISO(new Date());
 
@@ -202,10 +208,9 @@ export default function App() {
   const [activeMap, setActiveMap] = useState<'floor1' | 'floor2_overview' | 'floor2_zone15'>('floor2_overview');
   const [zoneFilter, setZoneFilter] = useState<'ALL' | ZoneCode>('ALL');
 
-  const [schedule, setSchedule] = useState<LibraryScheduleConfig>({
-    mode: 'term_open',
-    holidays: [],
-  });
+  const [schedule, setSchedule] = useState<LibraryScheduleConfig>(() =>
+    createDefaultScheduleConfig()
+  );
   const [rooms, setRooms] = useState<Room[]>(INITIAL_ROOMS);
   const [users, setUsers] = useState<UserProfile[]>(isSupabaseConfigured ? [] : DEMO_USERS);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(
@@ -228,6 +233,7 @@ export default function App() {
 
   const [selectedSlotStart, setSelectedSlotStart] = useState<string>('');
   const [modalRoom, setModalRoom] = useState<{ room: Room; slot: TimeSlot | null } | null>(null);
+  const [successBooking, setSuccessBooking] = useState<{ reservation: Reservation; room: Room } | null>(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -266,11 +272,17 @@ export default function App() {
         setUsers([]);
       }
     } catch (err) {
-      showToast('error', `โหลดข้อมูลฐานข้อมูลไม่สำเร็จ: ${(err as Error).message}`);
+      showToast(
+        'error',
+        t(
+          `โหลดข้อมูลฐานข้อมูลไม่สำเร็จ: ${(err as Error).message}`,
+          `Failed to load database: ${(err as Error).message}`
+        )
+      );
     } finally {
       setDbLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, t]);
 
   // เชื่อม Supabase Auth State Change + Realtime Subscriptions
   useEffect(() => {
@@ -326,8 +338,15 @@ export default function App() {
     [groupSlots, selectedSlotStart]
   );
 
-  const getSlotForRoom = (room: Room): TimeSlot | null =>
-    room.bookingMode === 'full_day' ? (fullDaySlots[0] ?? null) : activeGroupSlot;
+  const getSlotForRoom = (room: Room): TimeSlot | null => {
+    const bKey = getRoomBuildingKey(room);
+    const bSlots = generateTimeSlots(reserveDate, room.bookingMode, schedule, new Date(), bKey);
+    if (room.bookingMode === 'full_day') {
+      return bSlots[0] ?? null;
+    }
+    if (!activeGroupSlot) return bSlots[0] ?? null;
+    return bSlots.find((s) => s.startTime === activeGroupSlot.startTime) ?? null;
+  };
 
   const getRoomVisualStatus = (room: Room): RoomVisualStatus => {
     const slot = getSlotForRoom(room);
@@ -373,10 +392,34 @@ export default function App() {
           startTime: slot.startTime,
           endTime: slot.endTime,
         });
+        const vkey = (created.virtual_key_token as string | null) ?? undefined;
+        const inviteCode = (created.invite_code as string | null) ?? undefined;
+        const nowIso = String(created.created_at ?? new Date().toISOString());
+        const createdRes: Reservation = {
+          id: String(created.id ?? `res-${Date.now()}`),
+          roomId: String(created.room_id ?? room.id),
+          hostUserId: String(created.host_user_id ?? currentUser.id),
+          hostName: currentUser.fullName,
+          reserveDate: String(created.reserve_date ?? reserveDate),
+          startTime: String(created.start_time ?? slot.startTime).slice(0, 5),
+          endTime: String(created.end_time ?? slot.endTime).slice(0, 5),
+          status: (created.status as Reservation['status']) ?? (vkey ? 'confirmed' : 'pending_members'),
+          inviteCode,
+          virtualKeyToken: vkey,
+          members: [
+            {
+              userId: currentUser.id,
+              fullName: currentUser.fullName,
+              email: currentUser.email,
+              joinedAt: nowIso,
+            },
+          ],
+          createdAt: nowIso,
+        };
+
         setModalRoom(null);
-        setActiveTab('my_bookings');
+        setSuccessBooking({ reservation: createdRes, room });
         await refreshFromSupabase();
-        const vkey = created.virtual_key_token as string | null;
         if (vkey) {
           await sendBookingReceiptToLineChat({
             roomName: room.roomName,
@@ -384,11 +427,20 @@ export default function App() {
             timeLabel: slot.label,
             virtualKeyToken: vkey,
           });
-          showToast('success', `จอง ${room.roomName} สำเร็จ! Virtual Key: ${vkey}`);
+          showToast(
+            'success',
+            t(
+              `จอง ${room.roomName} สำเร็จ! Virtual Key: ${vkey}`,
+              `Booked ${room.roomName}! Virtual Key: ${vkey}`
+            )
+          );
         } else {
           showToast(
             'success',
-            `สร้างคำขอจอง ${room.roomName} แล้ว — ส่งลิงก์เชิญเพื่อนให้ครบ ${room.minMembers} คน`
+            t(
+              `สร้างคำขอจอง ${room.roomName} แล้ว — ส่งลิงก์เชิญเพื่อนให้ครบ ${room.minMembers} คน`,
+              `Booking request for ${room.roomName} created — invite ${room.minMembers} members to confirm`
+            )
           );
         }
       } catch (err) {
@@ -407,7 +459,7 @@ export default function App() {
       schedule,
     });
     if (!check.ok) {
-      showToast('error', check.reason ?? 'ไม่สามารถจองห้องได้');
+      showToast('error', check.reason ?? t('ไม่สามารถจองห้องได้', 'Unable to book this room'));
       return;
     }
 
@@ -444,7 +496,7 @@ export default function App() {
 
     setReservations((prev) => [newRes, ...prev]);
     setModalRoom(null);
-    setActiveTab('my_bookings');
+    setSuccessBooking({ reservation: newRes, room });
 
     if (isInstantConfirm && vkey) {
       await sendBookingReceiptToLineChat({
@@ -453,11 +505,20 @@ export default function App() {
         timeLabel: slot.label,
         virtualKeyToken: vkey,
       });
-      showToast('success', `จอง ${room.roomName} สำเร็จ! ได้รับ Virtual Key: ${vkey}`);
+      showToast(
+        'success',
+        t(
+          `จอง ${room.roomName} สำเร็จ! ได้รับ Virtual Key: ${vkey}`,
+          `Booked ${room.roomName}! Virtual Key: ${vkey}`
+        )
+      );
     } else {
       showToast(
         'success',
-        `สร้างคำขอจอง ${room.roomName} แล้ว — ส่งลิงก์เชิญเพื่อนให้ครบ ${room.minMembers} คนเพื่อล็อกห้อง`
+        t(
+          `สร้างคำขอจอง ${room.roomName} แล้ว — ส่งลิงก์เชิญเพื่อนให้ครบ ${room.minMembers} คนเพื่อล็อกห้อง`,
+          `Booking request for ${room.roomName} created — invite ${room.minMembers} members to lock the room`
+        )
       );
     }
   };
@@ -477,13 +538,25 @@ export default function App() {
         (r.status === 'confirmed' || r.status === 'checked_in')
     );
     if (alreadyTaken) {
-      showToast('error', 'ห้องนี้ถูกกลุ่มอื่นยืนยันครบก่อนแล้ว กรุณาเลือกห้องอื่น');
+      showToast(
+        'error',
+        t(
+          'ห้องนี้ถูกกลุ่มอื่นยืนยันครบก่อนแล้ว กรุณาเลือกห้องอื่น',
+          'This room was already confirmed by another group. Please choose another room.'
+        )
+      );
       return updatedList.map((r) => (r.id === target.id ? { ...r, status: 'cancelled' as const } : r));
     }
 
     if (target.members.length >= room.minMembers) {
       const vkey = `CMUL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-      showToast('success', `สมาชิกครบ ${room.minMembers} คนแล้ว! ยืนยันห้อง ${room.roomName} สำเร็จ`);
+      showToast(
+        'success',
+        t(
+          `สมาชิกครบ ${room.minMembers} คนแล้ว! ยืนยันห้อง ${room.roomName} สำเร็จ`,
+          `All ${room.minMembers} members confirmed! ${room.roomName} is locked.`
+        )
+      );
       return updatedList.map((r) => {
         if (r.id === target.id) {
           return { ...r, status: 'confirmed' as const, virtualKeyToken: vkey };
@@ -515,7 +588,7 @@ export default function App() {
                 ...r.members,
                 {
                   userId: `mock-friend-${Date.now()}-${idx}`,
-                  fullName: `เพื่อนร่วมกลุ่มคนที่ ${idx}`,
+                  fullName: t(`เพื่อนร่วมกลุ่มคนที่ ${idx}`, `Group Member #${idx}`),
                   email: `friend${idx}@gmail.com`,
                   joinedAt: new Date().toISOString(),
                 },
@@ -536,7 +609,7 @@ export default function App() {
       try {
         await joinGroupReservationRpc(code);
         await refreshFromSupabase();
-        showToast('success', 'ยืนยันเข้าร่วมห้องค้นคว้ากลุ่มเรียบร้อยแล้ว!');
+        showToast('success', t('ยืนยันเข้าร่วมห้องค้นคว้ากลุ่มเรียบร้อยแล้ว!', 'Joined the group study room!'));
       } catch (err) {
         showToast('error', (err as Error).message);
       }
@@ -544,18 +617,30 @@ export default function App() {
     }
 
     if (isUserSuspended(currentUser)) {
-      showToast('error', 'บัญชีของคุณถูกระงับสิทธิ์ 30 วัน ไม่สามารถเข้าร่วมกลุ่มได้');
+      showToast(
+        'error',
+        t(
+          'บัญชีของคุณถูกระงับสิทธิ์ 30 วัน ไม่สามารถเข้าร่วมกลุ่มได้',
+          'Your account is suspended for 30 days and cannot join a group.'
+        )
+      );
       return;
     }
     const target = reservations.find(
       (r) => r.inviteCode?.toUpperCase() === code.toUpperCase() && r.status === 'pending_members'
     );
     if (!target) {
-      showToast('error', 'ไม่พบรหัสเชิญนี้ หรือคำขอจองไม่ได้อยู่ในสถานะรอยืนยันแล้ว');
+      showToast(
+        'error',
+        t(
+          'ไม่พบรหัสเชิญนี้ หรือคำขอจองไม่ได้อยู่ในสถานะรอยืนยันแล้ว',
+          'Invite code not found or booking is no longer pending confirmation.'
+        )
+      );
       return;
     }
     if (target.members.some((m) => m.userId === currentUser.id)) {
-      showToast('error', 'คุณยืนยันเข้าร่วมรายการจองนี้อยู่แล้ว');
+      showToast('error', t('คุณยืนยันเข้าร่วมรายการจองนี้อยู่แล้ว', 'You have already joined this booking.'));
       return;
     }
 
@@ -586,7 +671,7 @@ export default function App() {
       try {
         await cancelReservationRpc(reservationId);
         await refreshFromSupabase();
-        showToast('success', 'ยกเลิกการจองเรียบร้อยแล้ว');
+        showToast('success', t('ยกเลิกการจองเรียบร้อยแล้ว', 'Booking cancelled successfully.'));
       } catch (err) {
         showToast('error', (err as Error).message);
       }
@@ -597,13 +682,13 @@ export default function App() {
     if (!target) return;
     const check = canCancelReservation(target, currentUser);
     if (!check.allowed) {
-      showToast('error', check.reason ?? 'ไม่สามารถยกเลิกได้');
+      showToast('error', check.reason ?? t('ไม่สามารถยกเลิกได้', 'Cannot cancel this booking.'));
       return;
     }
     setReservations((prev) =>
       prev.map((r) => (r.id === reservationId ? { ...r, status: 'cancelled' } : r))
     );
-    showToast('success', 'ยกเลิกการจองเรียบร้อยแล้ว');
+    showToast('success', t('ยกเลิกการจองเรียบร้อยแล้ว', 'Booking cancelled successfully.'));
   };
 
   const handleCheckIn = async (reservationId: string) => {
@@ -611,7 +696,7 @@ export default function App() {
       try {
         await checkinReservationRpc(reservationId);
         await refreshFromSupabase();
-        showToast('success', 'เช็กอินเข้าใช้ห้องเรียบร้อยแล้ว');
+        showToast('success', t('เช็กอินเข้าใช้ห้องเรียบร้อยแล้ว', 'Checked in successfully.'));
       } catch (err) {
         showToast('error', (err as Error).message);
       }
@@ -625,48 +710,7 @@ export default function App() {
           : r
       )
     );
-    showToast('success', 'เช็กอินเข้าใช้ห้องเรียบร้อยแล้ว');
-  };
-
-  const handleRunNoShowCheck = async () => {
-    if (isSupabaseConfigured) {
-      try {
-        const count = await runNoShowCheckRpc();
-        await refreshFromSupabase();
-        showToast(
-          count > 0 ? 'error' : 'success',
-          count > 0
-            ? `ตัดสิทธิ์ No-Show ${count} รายการ และระงับสิทธิ์ 30 วันเรียบร้อย`
-            : 'ไม่พบรายการ No-Show ที่เลยเวลาเริ่ม 15 นาทีในขณะนี้'
-        );
-      } catch (err) {
-        showToast('error', (err as Error).message);
-      }
-      return;
-    }
-
-    const expired = reservations.filter((r) => isNoShowExpired(r));
-    if (expired.length === 0) {
-      showToast('success', 'ไม่พบรายการ No-Show ที่เลยเวลาเริ่ม 15 นาทีในขณะนี้');
-      return;
-    }
-    const banUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    const penalizedUserIds = new Set<string>();
-    expired.forEach((r) => {
-      penalizedUserIds.add(r.hostUserId);
-      r.members.forEach((m) => penalizedUserIds.add(m.userId));
-    });
-
-    setReservations((prev) =>
-      prev.map((r) => (expired.some((e) => e.id === r.id) ? { ...r, status: 'no_show' } : r))
-    );
-    setUsers((prev) =>
-      prev.map((u) => (penalizedUserIds.has(u.id) ? { ...u, suspendedUntil: banUntil } : u))
-    );
-    if (currentUser && penalizedUserIds.has(currentUser.id)) {
-      setCurrentUser({ ...currentUser, suspendedUntil: banUntil });
-    }
-    showToast('error', `ตัดสิทธิ์ No-Show ${expired.length} รายการ และระงับสิทธิ์ 30 วันเรียบร้อย`);
+    showToast('success', t('เช็กอินเข้าใช้ห้องเรียบร้อยแล้ว', 'Checked in successfully.'));
   };
 
   const handleLogin = async (
@@ -678,7 +722,7 @@ export default function App() {
         await signInWithEmail(email, password);
         await refreshFromSupabase();
         setShowLoginModal(false);
-        showToast('success', `เข้าสู่ระบบด้วยอีเมล ${email} เรียบร้อย`);
+        showToast('success', t(`เข้าสู่ระบบด้วยอีเมล ${email} เรียบร้อย`, `Signed in as ${email}`));
         return { ok: true };
       } catch (err) {
         return { ok: false, error: (err as Error).message };
@@ -687,14 +731,23 @@ export default function App() {
 
     const existing = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
     if (!existing) {
-      return { ok: false, error: 'ไม่พบบัญชีอีเมลนี้ กรุณาสมัครสมาชิกใหม่ก่อนใช้งาน' };
+      return {
+        ok: false,
+        error: t(
+          'ไม่พบบัญชีอีเมลนี้ กรุณาสมัครสมาชิกใหม่ก่อนใช้งาน',
+          'Account not found. Please register first.'
+        ),
+      };
     }
     if (existing.password && existing.password !== password) {
-      return { ok: false, error: 'รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง' };
+      return {
+        ok: false,
+        error: t('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง', 'Incorrect password. Please try again.'),
+      };
     }
     setCurrentUser(existing);
     setShowLoginModal(false);
-    showToast('success', `เข้าสู่ระบบด้วยอีเมล ${existing.email} เรียบร้อย`);
+    showToast('success', t(`เข้าสู่ระบบด้วยอีเมล ${existing.email} เรียบร้อย`, `Signed in as ${existing.email}`));
     return { ok: true };
   };
 
@@ -709,12 +762,21 @@ export default function App() {
         if (res.needsEmailConfirm) {
           return {
             ok: true,
-            info: 'สมัครสมาชิกสำเร็จ! กรุณาตรวจสอบอีเมลของคุณเพื่อกดลิงก์ยืนยันก่อนเข้าสู่ระบบ',
+            info: t(
+              'สมัครสมาชิกสำเร็จ! กรุณาตรวจสอบอีเมลของคุณเพื่อกดลิงก์ยืนยันก่อนเข้าสู่ระบบ',
+              'Registration successful! Please check your email to verify your account before signing in.'
+            ),
           };
         }
         await refreshFromSupabase();
         setShowLoginModal(false);
-        showToast('success', `สมัครสมาชิกสำเร็จ! ยินดีต้อนรับคุณ ${params.fullName}`);
+        showToast(
+          'success',
+          t(
+            `สมัครสมาชิกสำเร็จ! ยินดีต้อนรับคุณ ${params.fullName}`,
+            `Registration successful! Welcome, ${params.fullName}`
+          )
+        );
         return { ok: true };
       } catch (err) {
         return { ok: false, error: (err as Error).message };
@@ -723,7 +785,13 @@ export default function App() {
 
     const exists = users.some((u) => u.email.toLowerCase() === params.email.toLowerCase());
     if (exists) {
-      return { ok: false, error: 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเข้าสู่ระบบหรือใช้อีเมลอื่น' };
+      return {
+        ok: false,
+        error: t(
+          'อีเมลนี้ถูกใช้งานแล้ว กรุณาเข้าสู่ระบบหรือใช้อีเมลอื่น',
+          'This email is already in use. Please sign in or use another email.'
+        ),
+      };
     }
     const newUser: UserProfile = {
       id: `user-${Date.now()}`,
@@ -737,7 +805,13 @@ export default function App() {
     setUsers((prev) => [...prev, newUser]);
     setCurrentUser(newUser);
     setShowLoginModal(false);
-    showToast('success', `สมัครสมาชิกสำเร็จ! ยินดีต้อนรับคุณ ${newUser.fullName}`);
+    showToast(
+      'success',
+      t(
+        `สมัครสมาชิกสำเร็จ! ยินดีต้อนรับคุณ ${newUser.fullName}`,
+        `Registration successful! Welcome, ${newUser.fullName}`
+      )
+    );
     return { ok: true };
   };
 
@@ -760,7 +834,7 @@ export default function App() {
       const googleUser: UserProfile = {
         id: `user-google-${Date.now()}`,
         email: googleEmail,
-        fullName: 'ผู้ใช้บัญชี Google (Demo)',
+        fullName: t('ผู้ใช้บัญชี Google (Demo)', 'Google User (Demo)'),
         role: 'user',
         isTrueProject: false,
         suspendedUntil: null,
@@ -769,7 +843,13 @@ export default function App() {
       setCurrentUser(googleUser);
     }
     setShowLoginModal(false);
-    showToast('success', 'เข้าสู่ระบบด้วยบัญชี Google (Demo) เรียบร้อย — เชื่อม .env Supabase เพื่อใช้ Google OAuth จริง');
+    showToast(
+      'success',
+      t(
+        'เข้าสู่ระบบด้วยบัญชี Google (Demo) เรียบร้อย — เชื่อม .env Supabase เพื่อใช้ Google OAuth จริง',
+        'Signed in with Google (Demo) — configure Supabase .env for real Google OAuth'
+      )
+    );
     return { ok: true };
   };
 
@@ -778,7 +858,7 @@ export default function App() {
       await signOutUser();
     }
     setCurrentUser(null);
-    showToast('success', 'ออกจากระบบเรียบร้อยแล้ว');
+    showToast('success', t('ออกจากระบบเรียบร้อยแล้ว', 'Signed out successfully.'));
   };
 
   const handleAdminCreateUser = async (params: {
@@ -792,7 +872,13 @@ export default function App() {
       try {
         await adminCreateUserRpc(params);
         await refreshFromSupabase();
-        showToast('success', `เพิ่มสมาชิก ${params.fullName} ลงฐานข้อมูลจริงเรียบร้อยแล้ว`);
+        showToast(
+          'success',
+          t(
+            `เพิ่มสมาชิก ${params.fullName} ลงฐานข้อมูลจริงเรียบร้อยแล้ว`,
+            `Added member ${params.fullName} to database.`
+          )
+        );
         return { ok: true };
       } catch (err) {
         return { ok: false, error: (err as Error).message };
@@ -801,7 +887,7 @@ export default function App() {
 
     const exists = users.some((u) => u.email.toLowerCase() === params.email.toLowerCase());
     if (exists) {
-      return { ok: false, error: 'อีเมลนี้มีอยู่ในระบบแล้ว' };
+      return { ok: false, error: t('อีเมลนี้มีอยู่ในระบบแล้ว', 'This email already exists.') };
     }
     const newUser: UserProfile = {
       id: `user-${Date.now()}`,
@@ -813,7 +899,7 @@ export default function App() {
       suspendedUntil: null,
     };
     setUsers((prev) => [...prev, newUser]);
-    showToast('success', `เพิ่มสมาชิก ${newUser.fullName} เรียบร้อยแล้ว`);
+    showToast('success', t(`เพิ่มสมาชิก ${newUser.fullName} เรียบร้อยแล้ว`, `Added member ${newUser.fullName}.`));
     return { ok: true };
   };
 
@@ -850,7 +936,7 @@ export default function App() {
           reservations,
           schedule,
         })
-      : { ok: false, reason: 'ไม่มีรอบเวลาที่เปิดให้บริการในขณะนี้' };
+      : { ok: false, reason: t('ไม่มีรอบเวลาที่เปิดให้บริการในขณะนี้', 'No open time slots available at this time') };
 
   return (
     <div className="min-h-screen bg-slate-50 pb-12 text-slate-900">
@@ -863,7 +949,7 @@ export default function App() {
             </div>
             <div>
               <div className="text-sm font-bold leading-tight text-slate-900 sm:text-base">
-                สำนักหอสมุด มหาวิทยาลัยเชียงใหม่
+                {t('สำนักหอสมุด มหาวิทยาลัยเชียงใหม่', 'Chiang Mai University Library')}
               </div>
               <div className="text-[11px] text-slate-500">
                 CMU Library • Room Reservation
@@ -872,9 +958,23 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* ปุ่มสลับภาษา ไทย / อังกฤษ */}
+            <button
+              type="button"
+              onClick={toggleLang}
+              aria-label={t('สลับภาษาเป็นอังกฤษ', 'Switch language to Thai')}
+              data-testid="lang-toggle"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+            >
+              <Globe className="h-3.5 w-3.5 text-purple-700" />
+              <span className={lang === 'th' ? 'font-bold text-purple-800' : 'text-slate-400'}>TH</span>
+              <span className="text-slate-300">/</span>
+              <span className={lang === 'en' ? 'font-bold text-purple-800' : 'text-slate-400'}>EN</span>
+            </button>
+
             {!isSupabaseConfigured && (
               <span className="hidden rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800 md:inline-block">
-                โหมด Mock Demo
+                {t('โหมด Mock Demo', 'Mock Demo')}
               </span>
             )}
             {currentUser?.role === 'admin' && (
@@ -898,7 +998,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  title="ออกจากระบบ"
+                  title={t('ออกจากระบบ', 'Sign Out')}
                   className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
                 >
                   <LogOut className="h-4 w-4" />
@@ -910,7 +1010,7 @@ export default function App() {
                 onClick={() => setShowLoginModal(true)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-purple-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-900"
               >
-                <LogIn className="h-3.5 w-3.5" /> เข้าสู่ระบบ / สมัครสมาชิก
+                <LogIn className="h-3.5 w-3.5" /> {t('เข้าสู่ระบบ / สมัครสมาชิก', 'Sign In / Sign Up')}
               </button>
             )}
           </div>
@@ -924,22 +1024,31 @@ export default function App() {
             CMU LIBRARY SERVICE • ROOM RESERVATION
           </div>
           <h1 className="text-2xl font-bold sm:text-3xl">
-            จองห้องอ่านเดี่ยวและห้องศึกษาค้นคว้ากลุ่ม
+            {t('จองห้องอ่านเดี่ยวและห้องศึกษาค้นคว้ากลุ่ม', 'Individual & Group Study Room Reservation')}
           </h1>
           <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-purple-100/90 sm:text-sm">
-            ระบบจองห้องค้นคว้ากลุ่ม (True Lab ชั้น 1, Group Study ชั้น 2) และห้องค้นคว้าส่วนบุคคล 20 ห้อง
+            {t(
+              'ระบบจองห้องค้นคว้ากลุ่ม (True Lab ชั้น 1, Group Study ชั้น 2) และห้องค้นคว้าส่วนบุคคล 20 ห้อง',
+              'Book Group Study Rooms (True Lab Floor 1, Group Study Floor 2) and 20 Individual Study Rooms'
+            )}
           </p>
 
           {currentUser && isUserSuspended(currentUser) && (
             <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-red-300/60 bg-red-600/90 px-4 py-3 text-xs font-semibold text-white sm:text-sm">
               <AlertTriangle className="h-5 w-5 shrink-0" />
               <span>
-                บัญชีของคุณอยู่ในช่วงถูกระงับสิทธิ์การจอง 30 วัน (ปลดแบนวันที่{' '}
-                {new Date(currentUser.suspendedUntil!).toLocaleDateString('th-TH', {
-                  day: 'numeric',
-                  month: 'long',
-                  year: 'numeric',
-                })}
+                {t(
+                  'บัญชีของคุณอยู่ในช่วงถูกระงับสิทธิ์การจอง 30 วัน (ปลดแบนวันที่ ',
+                  'Your account is suspended for 30 days (until '
+                )}
+                {new Date(currentUser.suspendedUntil!).toLocaleDateString(
+                  lang === 'th' ? 'th-TH' : 'en-GB',
+                  {
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  }
+                )}
                 )
               </span>
             </div>
@@ -948,28 +1057,34 @@ export default function App() {
           <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
             <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
               <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
-                <Clock className="h-3.5 w-3.5" /> เวลาเปิดบริการ ({reserveDate})
-              </div>
-              <div className="mt-1 text-xs font-bold sm:text-sm">{operatingToday.label}</div>
-            </div>
-            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
-              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
-                <Calendar className="h-3.5 w-3.5" /> โหมดปฏิทินปัจจุบัน
-              </div>
-              <div className="mt-1 text-xs font-bold sm:text-sm">{MODE_LABELS[schedule.mode]}</div>
-            </div>
-            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
-              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
-                <Users className="h-3.5 w-3.5" /> ระยะเวลาจอง
-              </div>
-              <div className="mt-1 text-xs font-bold sm:text-sm">กลุ่ม 2 ชม. • เดี่ยวเต็มวัน</div>
-            </div>
-            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
-              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
-                <Building2 className="h-3.5 w-3.5" /> ห้องพร้อมใช้งานรอบนี้
+                <Clock className="h-3.5 w-3.5" /> {t('เวลาเปิดบริการ', 'Opening Hours')} ({formatDateFull(reserveDate, lang)})
               </div>
               <div className="mt-1 text-xs font-bold sm:text-sm">
-                ว่าง {availableCount} / {rooms.length} ห้อง
+                {lang === 'th' ? operatingToday.label : operatingToday.labelEn}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
+              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
+                <Calendar className="h-3.5 w-3.5" /> {t('โหมดปฏิทินปัจจุบัน', 'Current Schedule Mode')}
+              </div>
+              <div className="mt-1 text-xs font-bold sm:text-sm">
+                {getModeLabel(getEffectiveModeForDate(reserveDate, schedule), lang)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
+              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
+                <Users className="h-3.5 w-3.5" /> {t('ระยะเวลาจอง', 'Booking Duration')}
+              </div>
+              <div className="mt-1 text-xs font-bold sm:text-sm">
+                {t('กลุ่ม 2 ชม. • เดี่ยวเต็มวัน', 'Group 2 hrs • Individual Full Day')}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/15 bg-white/10 p-3.5 backdrop-blur-xs">
+              <div className="flex items-center gap-1.5 text-[11px] text-purple-200">
+                <Building2 className="h-3.5 w-3.5" /> {t('ห้องพร้อมใช้งานรอบนี้', 'Available This Slot')}
+              </div>
+              <div className="mt-1 text-xs font-bold sm:text-sm">
+                {t(`ว่าง ${availableCount} / ${rooms.length} ห้อง`, `${availableCount} / ${rooms.length} Available`)}
               </div>
             </div>
           </div>
@@ -981,10 +1096,10 @@ export default function App() {
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 overflow-x-auto px-4">
           <div className="flex">
             {[
-              { id: 'rooms', label: 'ห้องทั้งหมดและจองห้อง', icon: Building2 },
-              { id: 'schedule', label: 'ปฏิทินตรวจสอบตารางห้อง', icon: Calendar },
-              { id: 'my_bookings', label: 'ตรวจสอบการจองของฉัน', icon: Search },
-              { id: 'rules', label: 'ระเบียบและเงื่อนไข', icon: Info },
+              { id: 'rooms', label: t('ห้องทั้งหมดและจองห้อง', 'All Rooms & Booking'), icon: Building2 },
+              { id: 'schedule', label: t('ปฏิทินตรวจสอบตารางห้อง', 'Room Schedule'), icon: Calendar },
+              { id: 'my_bookings', label: t('ตรวจสอบการจองของฉัน', 'My Bookings'), icon: Search },
+              { id: 'rules', label: t('ระเบียบและเงื่อนไข', 'Rules & Policies'), icon: Info },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -1027,7 +1142,7 @@ export default function App() {
       <main className="mx-auto mt-5 max-w-6xl px-4">
         {dbLoading ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-            กำลังโหลดข้อมูลห้องและตารางจองจากฐานข้อมูล...
+            {t('กำลังโหลดข้อมูลห้องและตารางจองจากฐานข้อมูล...', 'Loading rooms and schedules from database...')}
           </div>
         ) : (
           <>
@@ -1037,7 +1152,10 @@ export default function App() {
                 {currentUser && activeUserBookings.length > 0 && (
                   <div className="rounded-2xl border border-purple-200 bg-purple-50/80 p-4 shadow-xs">
                     <div className="mb-2 text-xs font-bold text-purple-900">
-                      รายการจองปัจจุบันของคุณ ({activeUserBookings.length} รายการ) — ยกเลิกได้ก่อนถึงเวลาจอง 15 นาที
+                      {t(
+                        `รายการจองปัจจุบันของคุณ (${activeUserBookings.length} รายการ) — ยกเลิกได้ก่อนถึงเวลาจอง 15 นาที`,
+                        `Your Active Bookings (${activeUserBookings.length}) — Cancelable up to 15 minutes before start`
+                      )}
                     </div>
                     <div className="space-y-2">
                       {activeUserBookings.map((res) => {
@@ -1052,7 +1170,7 @@ export default function App() {
                             <div>
                               <span className="font-bold text-slate-900">{room.roomName}</span>
                               <span className="ml-2 text-slate-600">
-                                วันที่ {res.reserveDate} • {res.startTime}–{res.endTime} น.
+                                {t('วันที่', 'Date')} {formatDateFull(res.reserveDate, lang)} • {res.startTime}–{res.endTime}{lang === 'th' ? ' น.' : ''}
                               </span>
                               <span
                                 className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1062,8 +1180,11 @@ export default function App() {
                                 }`}
                               >
                                 {res.status === 'pending_members'
-                                  ? `รอยืนยันสมาชิก ${res.members.length}/${room.minMembers} คน`
-                                  : 'จองสำเร็จ'}
+                                  ? t(
+                                      `รอยืนยันสมาชิก ${res.members.length}/${room.minMembers} คน`,
+                                      `Pending ${res.members.length}/${room.minMembers} members`
+                                    )
+                                  : t('จองสำเร็จ', 'Confirmed')}
                               </span>
                             </div>
                             <div className="flex items-center gap-2">
@@ -1072,7 +1193,7 @@ export default function App() {
                                 onClick={() => setActiveTab('my_bookings')}
                                 className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
                               >
-                                ดูรายละเอียด
+                                {t('ดูรายละเอียด', 'Details')}
                               </button>
                               <button
                                 type="button"
@@ -1082,7 +1203,9 @@ export default function App() {
                                 className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                               >
                                 <XCircle className="h-3.5 w-3.5" />
-                                {cancelCheck.allowed ? 'ยกเลิกการจอง' : 'หมดเวลายกเลิก (< 15 นาที)'}
+                                {cancelCheck.allowed
+                                  ? t('ยกเลิกการจอง', 'Cancel Booking')
+                                  : t('หมดเวลายกเลิก (< 15 นาที)', 'Cannot Cancel (< 15 min)')}
                               </button>
                             </div>
                           </div>
@@ -1098,29 +1221,40 @@ export default function App() {
                     <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-slate-600">
-                          วันที่เข้าใช้งาน (ล่วงหน้า 7 วัน)
+                          {t('วันที่เข้าใช้งาน (ล่วงหน้า 7 วัน)', 'Booking Date (up to 7 days ahead)')}
                         </label>
                         <select
                           value={reserveDate}
                           onChange={(e) => setReserveDate(e.target.value)}
                           className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-purple-700 focus:outline-none"
                         >
-                          {bookableDates.map((d, idx) => (
-                            <option key={d} value={d}>
-                              {d} {idx === 0 ? '(วันนี้)' : idx === 1 ? '(พรุ่งนี้)' : ''}
-                            </option>
-                          ))}
+                          {bookableDates.map((d, idx) => {
+                            const holiday = getEffectiveHoliday(d, schedule);
+                            const suffix = holiday
+                              ? ` (${lang === 'th' ? holiday.th : holiday.en} • ${t('ปิดบริการ', 'Closed')})`
+                              : idx === 0
+                                ? ` ${t('(วันนี้)', '(Today)')}`
+                                : idx === 1
+                                  ? ` ${t('(พรุ่งนี้)', '(Tomorrow)')}`
+                                  : '';
+                            return (
+                              <option key={d} value={d}>
+                                {formatDateFull(d, lang)}
+                                {suffix}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
 
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-slate-600">
-                          รอบเวลาห้องกลุ่ม (รอบละ 2 ชม.)
+                          {t('รอบเวลาห้องกลุ่ม (รอบละ 2 ชม.)', 'Group Room Time Slots (2 hrs/slot)')}
                         </label>
                         <div className="flex flex-wrap gap-1.5">
                           {groupSlots.length === 0 ? (
                             <span className="rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
-                              ปิดบริการ
+                              {t('ปิดบริการ', 'Closed')}
                             </span>
                           ) : (
                             groupSlots.map((slot) => (
@@ -1155,7 +1289,7 @@ export default function App() {
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        <MapIcon className="h-3.5 w-3.5" /> แผนผังห้อง SVG
+                        <MapIcon className="h-3.5 w-3.5" /> {t('แผนผังห้อง SVG', 'SVG Floor Plan')}
                       </button>
                       <button
                         type="button"
@@ -1166,7 +1300,7 @@ export default function App() {
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        <LayoutGrid className="h-3.5 w-3.5" /> การ์ดห้อง ({rooms.length})
+                        <LayoutGrid className="h-3.5 w-3.5" /> {t(`การ์ดห้อง (${rooms.length})`, `Room Cards (${rooms.length})`)}
                       </button>
                     </div>
                   </div>
@@ -1185,10 +1319,13 @@ export default function App() {
                   <div className="space-y-4">
                     <div className="flex flex-wrap gap-2">
                       {[
-                        { code: 'ALL', label: `ทั้งหมด (${rooms.length})` },
-                        { code: 'F1_TRUELAB', label: 'ชั้น 1: True Lab@CMU (4)' },
-                        { code: 'F2_GROUP', label: 'ชั้น 2: Group Study (4)' },
-                        { code: 'F2_INDIVIDUAL', label: 'ชั้น 2: Individual Study โซน 15 (20)' },
+                        { code: 'ALL', label: t(`ทั้งหมด (${rooms.length})`, `All (${rooms.length})`) },
+                        { code: 'F1_TRUELAB', label: t('ชั้น 1: True Lab@CMU (4)', 'Floor 1: True Lab@CMU (4)') },
+                        { code: 'F2_GROUP', label: t('ชั้น 2: Group Study (4)', 'Floor 2: Group Study (4)') },
+                        {
+                          code: 'F2_INDIVIDUAL',
+                          label: t('ชั้น 2: Individual Study โซน 15 (20)', 'Floor 2: Individual Study Zone 15 (20)'),
+                        },
                       ].map((f) => (
                         <button
                           key={f.code}
@@ -1216,7 +1353,7 @@ export default function App() {
                             <div>
                               <div className="mb-2 flex items-center justify-between gap-2">
                                 <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                                  ชั้น {room.floor} • {room.building}
+                                  {t(`ชั้น ${room.floor}`, `Floor ${room.floor}`)} • {room.building}
                                 </span>
                                 <span
                                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -1230,32 +1367,39 @@ export default function App() {
                                   }`}
                                 >
                                   {status === 'available'
-                                    ? '• พร้อมใช้งาน'
+                                    ? t('• พร้อมใช้งาน', '• Available')
                                     : status === 'occupied'
-                                      ? '• จองแล้ว'
+                                      ? t('• จองแล้ว', '• Booked')
                                       : status === 'restricted'
-                                        ? '• เฉพาะ True-CMU'
-                                        : '• ปิด/หมดเวลา'}
+                                        ? t('• เฉพาะ True-CMU', '• True-CMU Only')
+                                        : t('• ปิด/หมดเวลา', '• Closed/Ended')}
                                 </span>
                               </div>
 
-                              <h3 className="text-base font-bold text-slate-900">{room.roomName}</h3>
+                              <h3 className="text-base font-bold text-slate-900">
+                                {room.roomName}{' '}
+                                <span className="text-xs font-semibold text-purple-800">
+                                  ({formatRoomCapacityText(room, lang)})
+                                </span>
+                              </h3>
                               <p className="mt-0.5 text-xs text-slate-500">{room.zoneName}</p>
 
                               <div className="mt-3 flex flex-wrap gap-3 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
                                 <span>
-                                  ความจุ:{' '}
+                                  {t('ความจุ:', 'Capacity:')}{' '}
                                   <strong>
                                     {room.minMembers > 1
                                       ? `${room.minMembers}–${room.maxMembers}`
                                       : room.maxMembers}{' '}
-                                    ท่าน
+                                    {t('ท่าน', 'seats')}
                                   </strong>
                                 </span>
                                 <span>
-                                  จองได้:{' '}
+                                  {t('จองได้:', 'Duration:')}{' '}
                                   <strong>
-                                    {room.bookingMode === 'full_day' ? '1 วันเต็ม' : '2 ชั่วโมง'}
+                                    {room.bookingMode === 'full_day'
+                                      ? t('1 วันเต็ม', 'Full Day')
+                                      : t('2 ชั่วโมง', '2 Hours')}
                                   </strong>
                                 </span>
                               </div>
@@ -1267,14 +1411,14 @@ export default function App() {
                                 onClick={() => handleOpenRoomModal(room)}
                                 className="flex-1 rounded-xl bg-purple-900 px-3 py-2 text-xs font-semibold text-white hover:bg-purple-950"
                               >
-                                จองห้องนี้
+                                {t('จองห้องนี้', 'Book Room')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setActiveTab('schedule')}
                                 className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                               >
-                                ดูตารางว่าง
+                                {t('ดูตารางว่าง', 'Schedule')}
                               </button>
                             </div>
                           </div>
@@ -1291,6 +1435,7 @@ export default function App() {
                 reserveDate={reserveDate}
                 bookableDates={bookableDates}
                 onChangeDate={setReserveDate}
+                schedule={schedule}
                 rooms={rooms}
                 groupSlots={groupSlots}
                 fullDaySlots={fullDaySlots}
@@ -1322,7 +1467,10 @@ export default function App() {
       {/* Footer */}
       <footer className="mx-auto mt-12 max-w-6xl border-t border-slate-200 px-4 pt-6 text-center text-xs text-slate-500">
         <p>
-          ระบบจองห้องค้นคว้า สำนักหอสมุด มหาวิทยาลัยเชียงใหม่
+          {t(
+            'ระบบจองห้องค้นคว้า สำนักหอสมุด มหาวิทยาลัยเชียงใหม่',
+            'Chiang Mai University Library Room Reservation System'
+          )}
         </p>
         {(!isSupabaseConfigured || currentUser?.role === 'admin') && (
           <div className="mt-2">
@@ -1331,13 +1479,25 @@ export default function App() {
               onClick={() => setShowAdminModal(true)}
               className="font-semibold text-purple-800 underline hover:text-purple-950"
             >
-              เปิดระบบจัดการหลังบ้าน (Admin Panel)
+              {t('เปิดระบบจัดการหลังบ้าน (Admin Panel)', 'Open Admin Panel')}
             </button>
           </div>
         )}
       </footer>
 
       {/* Modals */}
+      {successBooking && (
+        <BookingSuccessModal
+          reservation={successBooking.reservation}
+          room={successBooking.room}
+          onClose={() => setSuccessBooking(null)}
+          onGoToMyBookings={() => {
+            setSuccessBooking(null);
+            setActiveTab('my_bookings');
+          }}
+        />
+      )}
+
       {modalRoom && (
         <BookingModal
           room={modalRoom.room}
@@ -1363,7 +1523,7 @@ export default function App() {
           onSelectDemoUser={(u) => {
             setCurrentUser(u);
             setShowLoginModal(false);
-            showToast('success', `สลับเป็นบัญชี: ${u.fullName}`);
+            showToast('success', t(`สลับเป็นบัญชี: ${u.fullName}`, `Switched account to: ${u.fullName}`));
           }}
           onLogin={handleLogin}
           onRegister={handleRegister}
@@ -1380,19 +1540,25 @@ export default function App() {
           users={users}
           reservations={reservations}
           onClose={() => setShowAdminModal(false)}
-          onChangeMode={async (mode: LibraryMode) => {
+          onUpdateSchedule={async (nextSchedule) => {
             if (isSupabaseConfigured) {
               try {
-                await updateLibraryModeDb(mode);
+                await updateScheduleConfigDb(nextSchedule);
                 await refreshFromSupabase();
               } catch (err) {
                 showToast('error', (err as Error).message);
                 return;
               }
             } else {
-              setSchedule((prev) => ({ ...prev, mode }));
+              setSchedule(nextSchedule);
             }
-            showToast('success', `เปลี่ยนโหมดเวลาทำการเป็น: ${MODE_LABELS[mode]}`);
+            showToast(
+              'success',
+              t(
+                `บันทึกเวลาทำการและอาคารแล้ว (${getModeLabel(nextSchedule.mode, 'th')})`,
+                `Schedule & building settings saved (${getModeLabel(nextSchedule.mode, 'en')})`
+              )
+            );
           }}
           onToggleRoomActive={async (roomId) => {
             const target = rooms.find((r) => r.id === roomId);
@@ -1410,6 +1576,29 @@ export default function App() {
               prev.map((r) => (r.id === roomId ? { ...r, isActive: !r.isActive } : r))
             );
           }}
+          onBulkToggleRooms={async (roomIds, isActive) => {
+            if (roomIds.length === 0) return;
+            if (isSupabaseConfigured) {
+              try {
+                await updateRoomsActiveBulkDb(roomIds, isActive);
+                await refreshFromSupabase();
+              } catch (err) {
+                showToast('error', (err as Error).message);
+                return;
+              }
+            } else {
+              setRooms((prev) =>
+                prev.map((r) => (roomIds.includes(r.id) ? { ...r, isActive } : r))
+              );
+            }
+            showToast(
+              'success',
+              t(
+                `${isActive ? 'เปิด' : 'ปิด'}ใช้งาน ${roomIds.length} ห้องเรียบร้อยแล้ว`,
+                `${isActive ? 'Enabled' : 'Disabled'} ${roomIds.length} rooms successfully`
+              )
+            );
+          }}
           onChangeUserRole={async (userId, role) => {
             if (isSupabaseConfigured) {
               try {
@@ -1422,7 +1611,13 @@ export default function App() {
             } else {
               setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)));
             }
-            showToast('success', `อัปเดตบทบาทสมาชิกเป็น ${role === 'admin' ? 'Admin' : 'User'} แล้ว`);
+            showToast(
+              'success',
+              t(
+                `อัปเดตบทบาทสมาชิกเป็น ${role === 'admin' ? 'Admin' : 'User'} แล้ว`,
+                `Updated member role to ${role === 'admin' ? 'Admin' : 'User'}.`
+              )
+            );
           }}
           onToggleTrueProject={async (userId) => {
             const target = users.find((u) => u.id === userId);
@@ -1468,17 +1663,16 @@ export default function App() {
               try {
                 await adminDeleteUserRpc(userId);
                 await refreshFromSupabase();
-                showToast('success', 'ลบบัญชีสมาชิกออกจากฐานข้อมูลจริงแล้ว');
+                showToast('success', t('ลบบัญชีสมาชิกออกจากฐานข้อมูลจริงแล้ว', 'Member deleted from database.'));
               } catch (err) {
                 showToast('error', (err as Error).message);
               }
               return;
             }
             setUsers((prev) => prev.filter((u) => u.id !== userId));
-            showToast('success', 'ลบบัญชีสมาชิกออกจากระบบแล้ว');
+            showToast('success', t('ลบบัญชีสมาชิกออกจากระบบแล้ว', 'Member deleted.'));
           }}
           onAdminCreateUser={handleAdminCreateUser}
-          onRunNoShowCheck={() => void handleRunNoShowCheck()}
           onAdminCheckIn={(id) => void handleCheckIn(id)}
         />
       )}

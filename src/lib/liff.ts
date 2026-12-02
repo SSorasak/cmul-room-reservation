@@ -38,6 +38,15 @@ export async function initLiffSafe(): Promise<LiffState> {
   }
 }
 
+/**
+ * สร้างลิงก์สำหรับเชิญเพื่อนเข้าร่วมกลุ่ม (ใช้ลิงก์ LIFF เมื่อตั้งค่า VITE_LIFF_ID แล้ว)
+ */
+export function getInviteShareUrl(inviteCode: string): string {
+  return liffId
+    ? `https://liff.line.me/${liffId}?join=${inviteCode}`
+    : `${window.location.origin}${window.location.pathname}?join=${inviteCode}`;
+}
+
 export async function shareGroupInviteViaLine(params: {
   roomName: string;
   reserveDate: string;
@@ -47,9 +56,7 @@ export async function shareGroupInviteViaLine(params: {
   minMembers: number;
 }): Promise<'shared' | 'copied'> {
   // หากตั้งค่า LIFF ID แล้ว ให้ใช้ลิงก์ liff.line.me เพื่อให้เพื่อนกดเปิดเต็มจอในแอป LINE ได้ทันที
-  const joinUrl = liffId
-    ? `https://liff.line.me/${liffId}?join=${params.inviteCode}`
-    : `${window.location.origin}${window.location.pathname}?join=${params.inviteCode}`;
+  const joinUrl = getInviteShareUrl(params.inviteCode);
   const text = [
     `[CMUL จองห้องค้นคว้ากลุ่ม]`,
     `ห้อง: ${params.roomName}`,

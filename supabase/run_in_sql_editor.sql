@@ -24,9 +24,9 @@ CREATE TABLE IF NOT EXISTS public.library_schedules (
   special_date DATE UNIQUE,
   mode TEXT NOT NULL CHECK (mode IN ('term_open', 'term_break', 'exam_24h', 'holiday')),
   weekday_open TIME NOT NULL DEFAULT '08:00',
-  weekday_close TIME NOT NULL DEFAULT '20:45',
+  weekday_close TIME NOT NULL DEFAULT '21:00',
   weekend_open TIME DEFAULT '10:00',
-  weekend_close TIME DEFAULT '17:45',
+  weekend_close TIME DEFAULT '18:00',
   excluded_slots JSONB NOT NULL DEFAULT '["06:00-08:00"]'::jsonb,
   note TEXT DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -566,7 +566,7 @@ END $$;
 
 -- 6. Seed โหมดเวลาทำการ + โซน + ห้องครบทั้ง 28 ห้อง
 INSERT INTO public.library_schedules (special_date, mode, weekday_open, weekday_close, weekend_open, weekend_close, excluded_slots, note)
-SELECT NULL, 'term_open', '08:00', '20:45', '10:00', '17:45', '["06:00-08:00"]'::jsonb, 'โหมดเปิดภาคการศึกษา (ค่าตั้งต้น)'
+SELECT NULL, 'term_open', '08:00', '21:00', '10:00', '18:00', '["06:00-08:00"]'::jsonb, 'โหมดเปิดภาคการศึกษา (ค่าตั้งต้น)'
 WHERE NOT EXISTS (SELECT 1 FROM public.library_schedules WHERE special_date IS NULL);
 
 INSERT INTO public.zones (code, name, floor, building, svg_map_name) VALUES

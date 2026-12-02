@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS public.library_schedules (
   special_date DATE UNIQUE, -- NULL = ค่าโหมดหลักปัจจุบันของระบบ
   mode TEXT NOT NULL CHECK (mode IN ('term_open', 'term_break', 'exam_24h', 'holiday')),
   weekday_open TIME NOT NULL DEFAULT '08:00',
-  weekday_close TIME NOT NULL DEFAULT '20:45',
+  weekday_close TIME NOT NULL DEFAULT '21:00',
   weekend_open TIME DEFAULT '10:00',
-  weekend_close TIME DEFAULT '17:45',
+  weekend_close TIME DEFAULT '18:00',
   excluded_slots JSONB NOT NULL DEFAULT '["06:00-08:00"]'::jsonb,
   note TEXT DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
