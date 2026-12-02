@@ -235,6 +235,7 @@ export default function App() {
     lineUserId?: string;
     displayName?: string;
   }>({});
+  const [urlInviteCode, setUrlInviteCode] = useState<string>('');
 
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -307,7 +308,9 @@ export default function App() {
     });
 
     const params = new URLSearchParams(window.location.search);
-    if (params.get('join')) {
+    const joinParam = params.get('join');
+    if (joinParam) {
+      setUrlInviteCode(joinParam.toUpperCase());
       setActiveTab('my_bookings');
     }
   }, []);
@@ -1302,6 +1305,7 @@ export default function App() {
                 rooms={rooms}
                 reservations={reservations}
                 isMockMode={!isSupabaseConfigured}
+                initialInviteCode={urlInviteCode}
                 onJoinByCode={(code) => void handleJoinByCode(code)}
                 onSimulateMemberJoin={handleSimulateMemberJoin}
                 onCancel={(id) => void handleCancelReservation(id)}

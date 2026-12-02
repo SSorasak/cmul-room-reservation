@@ -46,7 +46,10 @@ export async function shareGroupInviteViaLine(params: {
   currentMembers: number;
   minMembers: number;
 }): Promise<'shared' | 'copied'> {
-  const joinUrl = `${window.location.origin}${window.location.pathname}?join=${params.inviteCode}`;
+  // หากตั้งค่า LIFF ID แล้ว ให้ใช้ลิงก์ liff.line.me เพื่อให้เพื่อนกดเปิดเต็มจอในแอป LINE ได้ทันที
+  const joinUrl = liffId
+    ? `https://liff.line.me/${liffId}?join=${params.inviteCode}`
+    : `${window.location.origin}${window.location.pathname}?join=${params.inviteCode}`;
   const text = [
     `[CMUL จองห้องค้นคว้ากลุ่ม]`,
     `ห้อง: ${params.roomName}`,

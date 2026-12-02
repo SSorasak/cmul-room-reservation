@@ -135,20 +135,50 @@ vercel --prod --yes
    - กด **Make external** (หรือ **Publish app**) → เลือก **`In production`** → กด **Confirm**
    - *(หากยังไม่ต้องการ Publish สามารถเลือก `Testing` แล้วกด `+ Add users` เพิ่มอีเมลผู้ทดสอบได้สูงสุด 100 คน)*
 
-### 4.2 เชื่อมต่อ LINE OA + LINE LIFF (ฟรีไม่จำกัดข้อความ)
-1. เข้า [LINE Developers Console](https://developers.line.biz/console/) → สร้าง **LINE Login Channel**
-2. ไปที่แท็บ **LIFF → Add**:
-   - **Size:** เลือก **`Full`** (ให้แผนผังห้องแสดงเต็มจอสวยงามบนมือถือ)
-   - **Endpoint URL:** ใส่ `https://<YOUR-APP>.vercel.app`
-   - **Scopes:** ติ๊กเลือก `profile`, `openid`, `chat_message.write`
-   - กด **Add** → คัดลอก **LIFF ID** (เช่น `2001234567-AbCdEfGh`)
-3. นำ `VITE_LIFF_ID` ไปใส่ใน **Vercel → Project Settings → Environment Variables** แล้วกด **Redeploy**
-4. เข้า [LINE Official Account Manager](https://manager.line.biz/) → **Rich Menu** → สร้างปุ่ม **"จองห้องค้นคว้า"** แบบลิงก์ (URI) ชี้ไปที่:
-   ```text
-   https://liff.line.me/<LIFF_ID>
-   ```
+### 4.3 เชื่อมต่อ LINE OA + LINE LIFF + Rich Menu (ฟรีไม่จำกัดข้อความ)
 
-### 4.3 เปิด GitHub Actions Keep-Alive (ป้องกัน Supabase หยุดทำงานหลัง 7 วัน)
+#### ขั้นที่ 1: สร้าง LINE Official Account (LINE OA)
+1. เข้า https://manager.line.biz/ → ล็อกอินด้วยบัญชี LINE
+2. กด **สร้างบัญชี (Create)** → ตั้งชื่อ เช่น `CMUL Room Reservation` → เลือกหมวดหมู่การศึกษา → กดสร้างให้เรียบร้อย
+3. ไปที่ **ตั้งค่า (Settings) → Messaging API → เปิดใช้งาน Messaging API** (สร้าง Provider ใหม่ชื่อเดียวกับระบบ เช่น `CMUL Library`)
+
+#### ขั้นที่ 2: สร้าง LINE Login Channel และ LIFF App
+1. เข้า https://developers.line.biz/console/ → เลือก **Provider** เดียวกับที่สร้างในขั้นที่ 1
+2. กด **Create a new channel** → เลือก **LINE Login**
+   - ตั้งชื่อ Channel (เช่น `CMUL Room LIFF`), กรอกคำอธิบาย, เลือก **Web app** → กด **Create**
+3. ไปที่แท็บ **LIFF** → กดปุ่ม **Add** ตั้งค่าตามนี้:
+   - **LIFF app name:** `จองห้องค้นคว้า CMUL`
+   - **Size:** เลือก **`Full`** *(เพื่อให้แผนผังห้อง SVG แสดงเต็มจอบนมือถือ)*
+   - **Endpoint URL:** `https://cmul-room-reservation.vercel.app`
+   - **Scopes:** ติ๊กเลือก `profile`, `openid`, `chat_message.write`
+   - **Bot link feature:** เลือก `On (Aggressive)` หรือ `On (Normal)` เพื่อผูกกับ LINE OA
+   - กด **Add**
+4. เปิดใช้งาน **Share Target Picker** (จำเป็นสำหรับปุ่ม "ส่งลิงก์เชิญเพื่อนใน LINE"):
+   - ในหน้า LIFF เดิม เลื่อนหาหัวข้อ **Share target picker** → กดเปิดสวิตช์เป็น **On**
+5. เปลี่ยนสถานะ LINE Login Channel จาก **Developing** เป็น **Published** (กดปุ่มสีเขียวด้านบนของหน้า Channel เพื่อให้ผู้ใช้คนอื่นเปิดได้)
+6. คัดลอก **LIFF ID** (รูปแบบ `200xxxxxxx-xxxxxxxx`) และ **LIFF URL** (`https://liff.line.me/200xxxxxxx-xxxxxxxx`)
+
+#### ขั้นที่ 3: ใส่ `VITE_LIFF_ID` ลงใน Vercel และ Redeploy
+1. ใส่ `VITE_LIFF_ID` ในไฟล์ `.env` ในเครื่อง (สำหรับทดสอบ) และเพิ่มขึ้น Vercel Production:
+   ```powershell
+   "ใส่_LIFF_ID_ของคุณ" | vercel env add VITE_LIFF_ID production --force
+   ```
+2. รัน `npm run build` แล้ว Deploy อัปเดตขึ้น Vercel (ระบบจะเปลี่ยนลิงก์เชิญเพื่อนให้เปิดผ่าน `https://liff.line.me/<LIFF_ID>?join=<CODE>` อัตโนมัติ และส่งข้อความยืนยันการจองเข้าแชท LINE ฟรีด้วย `liff.sendMessages()`)
+
+#### ขั้นที่ 4: สร้างปุ่มบน Rich Menu ใน LINE OA
+1. กลับไปที่ https://manager.line.biz/ → เลือกบัญชี LINE OA ของคุณ
+2. เมนูซ้ายเลือก **ริชเมนู (Rich menus)** → กด **สร้างใหม่ (Create)**
+3. ตั้งชื่อ, เลือกช่วงเวลาแสดงผล, เลือกเทมเพลต (เช่น แบบ 1 ปุ่มใหญ่ หรือ 2 ปุ่ม) และอัปโหลดภาพพื้นหลัง Rich Menu
+4. ตรงหัวข้อ **แอคชัน (Actions)**:
+   - **ประเภท (Type):** เลือก **ลิงก์ (Link)**
+   - **URL:** วาง **LIFF URL** ที่ได้จากขั้นที่ 2:
+     ```text
+     https://liff.line.me/<LIFF_ID>
+     ```
+   - **ป้ายกำกับ (Action label):** `จองห้องค้นคว้า`
+5. กด **บันทึก (Save)** → เปิดแอป LINE บนมือถือ แอดเพื่อน LINE OA ของคุณ แล้วแตะปุ่มบน Rich Menu เพื่อทดสอบเปิดหน้าเว็บเต็มจอใน LINE ได้ทันที!
+
+### 4.4 เปิด GitHub Actions Keep-Alive (ป้องกัน Supabase หยุดทำงานหลัง 7 วัน)
 1. ไปที่ GitHub Repository ของคุณ → **Settings → Secrets and variables → Actions → New repository secret**
 2. เพิ่ม 2 Secrets:
    - `VITE_SUPABASE_URL` = `https://rrxwsjdglxdjrqoeznqn.supabase.co`

@@ -9,6 +9,7 @@ interface MyBookingsTabProps {
   rooms: Room[];
   reservations: Reservation[];
   isMockMode: boolean;
+  initialInviteCode?: string;
   onJoinByCode: (code: string) => void;
   onSimulateMemberJoin: (reservationId: string) => void;
   onCancel: (reservationId: string) => void;
@@ -29,13 +30,14 @@ export const MyBookingsTab: React.FC<MyBookingsTabProps> = ({
   rooms,
   reservations,
   isMockMode,
+  initialInviteCode = '',
   onJoinByCode,
   onSimulateMemberJoin,
   onCancel,
   onCheckIn,
   onRequestLogin,
 }) => {
-  const [inviteInput, setInviteInput] = useState('');
+  const [inviteInput, setInviteInput] = useState(initialInviteCode);
   const [activeKeyRes, setActiveKeyRes] = useState<Reservation | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
