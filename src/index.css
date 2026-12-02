@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans Thai", system-ui, -apple-system, sans-serif;
+}
+
+/* ป้องกันการเลื่อนแนวนอนบนมือถือใน LINE WebView */
+html,
+body {
+  overflow-x: hidden;
+  font-family: var(--font-sans);
+}

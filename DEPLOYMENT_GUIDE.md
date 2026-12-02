@@ -1,0 +1,138 @@
+# คู่มือการติดตั้ง นำไปใช้งานจริง และ Deploy ขึ้น Vercel (งบ 0 บาท)
+
+**ระบบจองห้องค้นคว้า สำนักหอสมุด มหาวิทยาลัยเชียงใหม่ (CMUL Room Reservation)**  
+สถาปัตยกรรมงบ 0 บาท: **React (Vite + TypeScript + Tailwind CSS) + Supabase (PostgreSQL / Auth / Realtime / pg_cron) + LINE LIFF + Vercel + GitHub Actions**
+
+---
+
+## 1. โครงสร้างไฟล์ SQL และสคริปต์สำคัญ
+
+| ไฟล์ | หน้าที่ | ใช้เมื่อไหร่ |
+| :--- | :--- | :--- |
+| `supabase/run_in_sql_editor.sql` | **สคริปต์ Production ครบในไฟล์เดียว** (ตารางทั้งหมด, Partial Unique Index กันจองซ้อน, RPC กฎการจอง/ยืนยันกลุ่ม/ยกเลิกก่อน 15 นาที/No-Show แบน 30 วัน, `admin_create_user`, `admin_delete_user`, RLS, Realtime, `pg_cron` และ Seed ห้องครบ 28 ห้อง) | รัน **1 ครั้ง** ตอนตั้งค่าฐานข้อมูล Supabase ใหม่ |
+| `supabase/seed_demo_data.sql` | สคริปต์เพิ่มบัญชีทดสอบ (รหัส `123456`) และจำลองประวัติการใช้ห้องย้อนหลัง 3 เดือน (150 รายการ) | รันเฉพาะตอนต้องการข้อมูลทดสอบ (Production จริงไม่ต้องรัน) |
+| `vercel.json` | ตั้งค่า SPA Rewrite สำหรับ Vercel (กัน 404 เมื่อ Redirect จาก Google OAuth หรือ LINE LIFF) | ใช้งานอัตโนมัติเมื่อ Deploy ขึ้น Vercel |
+| `.github/workflows/keep-alive.yml` | Cron Job ยิง Ping Supabase วันละ 1 ครั้งเวลา 03:00 น. ป้องกัน Free Tier Pause หลัง 7 วัน | ทำงานอัตโนมัติบน GitHub Actions |
+
+---
+
+## 2. ชุดคำสั่ง SQL ที่ใช้บ่อยใน Supabase SQL Editor
+
+เปิดหน้า SQL Editor ของโปรเจกต์: `https://supabase.com/dashboard/project/<PROJECT_ID>/sql/new`
+
+### 2.1 ติดตั้งฐานข้อมูล Production ใหม่ทั้งหมด
+คัดลอกเนื้อหาทั้งหมดในไฟล์ **`supabase/run_in_sql_editor.sql`** ไปวางแล้วกด **Run** ครั้งเดียว
+
+### 2.2 ตั้งสิทธิ์ผู้ดูแลระบบ (Admin) ให้บัญชีของคุณ
+หลังจากสมัครสมาชิก (ด้วยอีเมลหรือ Google) บนหน้าเว็บแล้ว รันคำสั่งนี้:
+```sql
+UPDATE public.profiles
+SET role = 'admin', is_true_project = TRUE
+WHERE email = 'ใส่อีเมลของคุณ@gmail.com';
+```
+
+### 2.3 เปิดใช้งานระบบตัดสิทธิ์ No-Show อัตโนมัติทุก 5 นาที (`pg_cron`)
+1. ไปที่เมนู **Database → Extensions** → ค้นหา **`pg_cron`** → กดเปิดใช้งาน (Enable)
+2. กลับไปที่ **SQL Editor** แล้วรันคำสั่งนี้:
+```sql
+SELECT cron.schedule(
+  'cmul-no-show-penalty-job',
+  '*/5 * * * *',
+  'SELECT public.process_no_show_penalties();'
+);
+```
+
+### 2.4 ล้างข้อมูลทดสอบก่อนเปิดใช้งานจริง (Clean Up Before Go-Live)
+หากคุณเคยรัน `seed_demo_data.sql` ไว้ทดสอบ ให้รันคำสั่งนี้เพื่อลบบัญชีทดสอบและประวัติจำลองทั้งหมดก่อนเปิดให้ผู้ใช้จริงใช้งาน (ห้องทั้ง 28 ห้องและบัญชี Admin ของคุณจะยังคงอยู่ครบ):
+```sql
+DELETE FROM auth.users
+WHERE email IN (
+  'student1@gmail.com',
+  'student2@gmail.com',
+  'student3@gmail.com',
+  'student4@gmail.com',
+  'researcher.true@gmail.com',
+  'banned.user@gmail.com',
+  'admin.test@gmail.com'
+);
+```
+
+---
+
+## 3. ขั้นตอนนำขึ้น Vercel (ฟรี 0 บาท พร้อม HTTPS)
+
+### ขั้นที่ 1: นำโค้ดขึ้น GitHub
+เปิด PowerShell ในโฟลเดอร์ `d:\จองห้อง` แล้วรัน:
+```powershell
+git init
+git add .
+git commit -m "feat: initial CMUL room reservation system"
+git branch -M main
+git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
+git push -u origin main
+```
+> **ข้อควรระวัง:** ไฟล์ `.env` ถูกใส่ไว้ใน `.gitignore` แล้ว จะไม่ถูกอัปโหลดขึ้น GitHub (เพื่อความปลอดภัย)
+
+### ขั้นที่ 2: Deploy บน Vercel
+1. เข้าเว็บ https://vercel.com → ล็อกอินด้วยบัญชี GitHub
+2. กด **Add New... → Project** → เลือก Repository ที่เพิ่ง Push ขึ้นไป → กด **Import**
+3. ตรวจสอบค่า Build (Vercel จะตรวจจับให้อัตโนมัติ):
+   - **Framework Preset:** `Vite`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+4. เปิดหัวข้อ **Environment Variables** แล้วเพิ่มตัวแปร 3 ตัวนี้:
+   | Name | Value |
+   | :--- | :--- |
+   | `VITE_SUPABASE_URL` | `https://rrxwsjdglxdjrqoeznqn.supabase.co` |
+   | `VITE_SUPABASE_ANON_KEY` | `sb_publishable_...` *(ใช้ **Publishable Key** เท่านั้น ห้ามใช้ `sb_secret_...`)* |
+   | `VITE_LIFF_ID` | *(ใส่ LIFF ID จาก LINE Developers หรือเว้นว่างไว้ก่อนได้)* |
+5. กด **Deploy** → รอประมาณ 1 นาที คุณจะได้ URL จริงแบบ HTTPS เช่น `https://cmul-room-reservation.vercel.app`
+
+---
+
+## 4. ตั้งค่าหลัง Deploy ขึ้น Vercel (Google Login + LINE LIFF + Keep-Alive)
+
+### 4.1 อัปเดต URL สำหรับ Google Login & Supabase Auth
+1. **ใน Supabase Dashboard** (`Authentication → URL Configuration`):
+   - **Site URL:** เปลี่ยนเป็น `https://<YOUR-APP>.vercel.app`
+   - **Redirect URLs:** เพิ่ม `https://<YOUR-APP>.vercel.app/**` และคง `http://localhost:5173/**` ไว้สำหรับพัฒนาในเครื่อง → กด **Save**
+2. **ใน Google Cloud Console** (`Google Auth Platform → Clients → OAuth Client เดิม`):
+   - **Authorized JavaScript origins:** เพิ่ม `https://<YOUR-APP>.vercel.app`
+   - **Authorized redirect URIs:** คงเดิมคือ `https://rrxwsjdglxdjrqoeznqn.supabase.co/auth/v1/callback`
+   - กด **Save** (และกด **Publish App** ในเมนู Audience เพื่อให้ทุกคนที่ใช้ Gmail ล็อกอินได้)
+
+### 4.2 เชื่อมต่อ LINE OA + LINE LIFF (ฟรีไม่จำกัดข้อความ)
+1. เข้า [LINE Developers Console](https://developers.line.biz/console/) → สร้าง **LINE Login Channel**
+2. ไปที่แท็บ **LIFF → Add**:
+   - **Size:** เลือก **`Full`** (ให้แผนผังห้องแสดงเต็มจอสวยงามบนมือถือ)
+   - **Endpoint URL:** ใส่ `https://<YOUR-APP>.vercel.app`
+   - **Scopes:** ติ๊กเลือก `profile`, `openid`, `chat_message.write`
+   - กด **Add** → คัดลอก **LIFF ID** (เช่น `2001234567-AbCdEfGh`)
+3. นำ `VITE_LIFF_ID` ไปใส่ใน **Vercel → Project Settings → Environment Variables** แล้วกด **Redeploy**
+4. เข้า [LINE Official Account Manager](https://manager.line.biz/) → **Rich Menu** → สร้างปุ่ม **"จองห้องค้นคว้า"** แบบลิงก์ (URI) ชี้ไปที่:
+   ```text
+   https://liff.line.me/<LIFF_ID>
+   ```
+
+### 4.3 เปิด GitHub Actions Keep-Alive (ป้องกัน Supabase หยุดทำงานหลัง 7 วัน)
+1. ไปที่ GitHub Repository ของคุณ → **Settings → Secrets and variables → Actions → New repository secret**
+2. เพิ่ม 2 Secrets:
+   - `VITE_SUPABASE_URL` = `https://rrxwsjdglxdjrqoeznqn.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY` = `sb_publishable_...`
+3. ไปที่แท็บ **Actions** → เลือก **`Supabase Keep-Alive Ping`** → กด **Run workflow** เพื่อทดสอบ 1 ครั้ง (หลังจากนั้นระบบจะยิง Ping อัตโนมัติทุกวันเวลา 03:00 น.)
+
+---
+
+## 5. คู่มือการใช้งานระบบโดยย่อ
+
+### สำหรับผู้ใช้งานทั่วไป
+- **เข้าสู่ระบบ:** รองรับบัญชี Google และอีเมลทุกโดเมน (Gmail, Outlook ฯลฯ)
+- **จองห้อง:** เลือกวันที่ (ล่วงหน้าสูงสุด 7 วัน) → เลือกรอบเวลา → แตะห้องสีเขียวบนแผนผัง SVG (ชั้น 1 True Lab / ชั้น 2 Group Study / โซน 15 ห้อง 205–224) → ยอมรับกฎและยืนยัน
+- **ห้องกลุ่ม:** หลังสร้างคำขอ กดปุ่ม **"ส่งลิงก์เชิญเพื่อนใน LINE"** ให้เพื่อนยืนยันครบขั้นต่ำ (3 คนสำหรับชั้น 1 / 5 คนสำหรับชั้น 2) ระบบจะล็อกห้องและออก **Virtual Key** ทันที
+- **ยกเลิกการจอง:** กดยกเลิกได้ทั้งจากแถบรายการในหน้าจองห้องและแท็บ "ตรวจสอบการจองของฉัน" (ต้องยกเลิกก่อนเวลาเริ่มอย่างน้อย **15 นาที**)
+
+### สำหรับเจ้าหน้าที่ผู้ดูแลระบบ (Admin Panel)
+- **ประวัติการใช้งานห้อง:** ดูรายการจองรายวัน, ย้อนหลัง 7 วัน, 30 วัน, 3 เดือน หรือทั้งหมด พร้อมการ์ดสรุปสถิติและปุ่ม **ส่งออก CSV** (รองรับ UTF-8 BOM เปิดภาษาไทยใน Microsoft Excel ได้ทันที)
+- **จัดการสมาชิกและสิทธิ์:** ค้นหาสมาชิก, กด **`+ เพิ่มสมาชิกใหม่`** (ล็อกอินได้ทันที), สลับสิทธิ์ `User ↔ Admin`, เปิด/ปิดสิทธิ์ `โครงการ True-CMU` (สำหรับห้อง True Lab 4), สั่งแบน 30 วัน / ปลดแบน และลบสมาชิก
+- **เวลาทำการ & No-Show:** สลับโหมดเปิดภาคการศึกษา / ปิดภาคการศึกษา / เปิด 24 ชม. / วันหยุดนักขัตฤกษ์ และกดรันตรวจ No-Show ทันทีได้
+- **จัดการห้อง & เช็กอิน:** เปิด/ปิดห้องรายห้องจากทั้งหมด 28 ห้อง และกด Check-in แทนผู้ใช้ได้
